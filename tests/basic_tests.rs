@@ -1,4 +1,79 @@
-use slabigator::Slab;
+use slabigator::{Error, Slab};
+use std::convert::Infallible;
+
+#[cfg(all(
+    target_pointer_width = "64",
+    not(feature = "slot_u64"),
+    not(feature = "slot_usize")
+))]
+#[test]
+fn test_rejects_capacity_larger_than_slot_range() {
+    let capacity = u32::MAX as usize + 1;
+    assert!(matches!(
+        Slab::<()>::with_capacity(capacity),
+        Err(Error::TooLarge)
+    ));
+}
+
+#[test]
+fn test_capacity_with_zero_sized_storage() {
+    let mut slab = Slab::<Infallible>::with_capacity(3).unwrap();
+
+    assert_eq!(slab.capacity(), 3);
+    assert_eq!(slab.free(), 3);
+    assert_eq!(slab.get(3), Err(Error::InvalidSlot));
+
+    slab.clear();
+    assert_eq!(slab.capacity(), 3);
+}
+
+#[test]
+fn test_zero_capacity() {
+    let mut slab = Slab::<i32>::with_capacity(0).unwrap();
+
+    assert_eq!(slab.capacity(), 0);
+    assert_eq!(slab.len(), 0);
+    assert_eq!(slab.free(), 0);
+    assert!(slab.is_empty());
+    assert!(slab.is_full());
+    assert_eq!(slab.push_front(1), Err(Error::Full));
+    assert_eq!(slab.pop_back(), None);
+    assert_eq!(slab.get(0), Err(Error::InvalidSlot));
+    assert_eq!(slab.remove(0), Err(Error::InvalidSlot));
+
+    slab.clear();
+    assert!(slab.is_empty());
+    assert!(slab.is_full());
+}
+
+#[test]
+fn test_from_iterator_without_size_hint() {
+    let mut values = 1..=3;
+    let iter = std::iter::from_fn(move || values.next());
+    let slab: Slab<_> = iter.collect();
+
+    assert_eq!(slab.capacity(), 3);
+    assert_eq!(slab.iter().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+
+    let empty: Slab<i32> = std::iter::empty().collect();
+    assert_eq!(empty.capacity(), 0);
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn test_collection_traits_accept_non_clone_elements() {
+    #[derive(Debug, PartialEq)]
+    struct NonClone(i32);
+
+    let collected: Slab<_> = [NonClone(1), NonClone(2)].into_iter().collect();
+    let collected_values: Vec<_> = collected.iter().map(|value| value.0).collect();
+    assert_eq!(collected_values, vec![1, 2]);
+
+    let mut slab = Slab::with_capacity(2).unwrap();
+    slab.extend([NonClone(1), NonClone(2)]);
+    let values: Vec<_> = slab.iter().map(|value| value.0).collect();
+    assert_eq!(values, vec![2, 1]);
+}
 
 #[test]
 fn test_from_iterator() {

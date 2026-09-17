@@ -116,6 +116,10 @@ pub type Slot = u32;
 
 const NUL: Slot = Slot::MAX;
 
+fn capacity_fits_slot<S: TryFrom<usize>>(capacity: usize) -> bool {
+    S::try_from(capacity).is_ok()
+}
+
 /// A fixed-capacity linked list that doesn't perform dynamic memory allocations after initialization.
 ///
 /// # Overview
@@ -338,19 +342,24 @@ impl<D: Sized> Slab<D> {
     /// assert!(slab.is_empty());
     /// ```
     pub fn with_capacity(capacity: usize) -> Result<Self, Error> {
-        if capacity as Slot == NUL {
+        if !capacity_fits_slot::<Slot>(capacity) {
             return Err(Error::TooLarge);
         }
+
         let mut vec_next = Vec::with_capacity(capacity);
-        for i in 0..(capacity - 1) {
-            vec_next.push(i as Slot + 1);
+        for i in 0..capacity {
+            let next = if i + 1 < capacity {
+                (i + 1) as Slot
+            } else {
+                NUL
+            };
+            vec_next.push(next);
         }
-        vec_next.push(NUL);
 
         let mut vec_prev = Vec::with_capacity(capacity);
-        vec_prev.push(NUL);
-        for i in 1..capacity {
-            vec_prev.push(i as Slot - 1);
+        for i in 0..capacity {
+            let prev = if i == 0 { NUL } else { (i - 1) as Slot };
+            vec_prev.push(prev);
         }
 
         // Initialize data with None values instead of MaybeUninit
@@ -360,12 +369,12 @@ impl<D: Sized> Slab<D> {
         }
 
         #[cfg(not(feature = "releasefast"))]
-        let bitmap_size = (capacity + 7) / 8; // TODO: Replace with capacity.div_ceil(8) when stable
+        let bitmap_size = capacity / 8 + usize::from(capacity % 8 != 0);
 
         Ok(Self {
             vec_next,
             vec_prev,
-            free_head: 0,
+            free_head: if capacity == 0 { NUL } else { 0 },
             head: NUL,
             tail: NUL,
             len: 0,
@@ -388,7 +397,7 @@ impl<D: Sized> Slab<D> {
     #[inline]
     #[must_use]
     pub fn capacity(&self) -> usize {
-        self.data.capacity()
+        self.data.len()
     }
 
     /// Returns the number of elements in the slab.
@@ -805,7 +814,9 @@ impl<D: Sized> Slab<D> {
     pub fn iter(&self) -> SlabIterator<'_, D> {
         SlabIterator {
             list: self,
-            slot: None,
+            front: self.head,
+            back: self.tail,
+            remaining: self.len,
         }
     }
 
@@ -895,17 +906,16 @@ impl<D: Sized> Slab<D> {
 
         // Reset the slab state
         let capacity = self.capacity();
-        for i in 0..(capacity - 1) {
-            self.vec_next[i] = (i + 1) as Slot;
+        for i in 0..capacity {
+            self.vec_next[i] = if i + 1 < capacity {
+                (i + 1) as Slot
+            } else {
+                NUL
+            };
+            self.vec_prev[i] = if i == 0 { NUL } else { (i - 1) as Slot };
         }
-        self.vec_next[capacity - 1] = NUL;
 
-        self.vec_prev[0] = NUL;
-        for i in 1..capacity {
-            self.vec_prev[i] = (i - 1) as Slot;
-        }
-
-        self.free_head = 0;
+        self.free_head = if capacity == 0 { NUL } else { 0 };
         self.head = NUL;
         self.tail = NUL;
         self.len = 0;
@@ -949,43 +959,51 @@ impl<D> core::ops::IndexMut<Slot> for Slab<D> {
 #[derive(Debug)]
 pub struct SlabIterator<'a, D> {
     list: &'a Slab<D>,
-    slot: Option<Slot>,
+    front: Slot,
+    back: Slot,
+    remaining: usize,
 }
 
 impl<'a, D> Iterator for SlabIterator<'a, D> {
     type Item = &'a D;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let slot = self.slot.unwrap_or(self.list.head);
-        if slot == NUL {
+        if self.remaining == 0 {
             return None;
         }
 
+        let slot = self.front;
         let index = slot as usize;
         let res = self.list.data[index].as_ref()?;
 
-        self.slot = Some(self.list.vec_next[index]);
+        self.front = self.list.vec_next[index];
+        self.remaining -= 1;
         Some(res)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
     }
 }
 
 impl<D> ExactSizeIterator for SlabIterator<'_, D> {
     fn len(&self) -> usize {
-        self.list.len()
+        self.remaining
     }
 }
 
 impl<'a, D> DoubleEndedIterator for SlabIterator<'a, D> {
     fn next_back(&mut self) -> Option<&'a D> {
-        let slot = self.slot.unwrap_or(self.list.tail);
-        if slot == NUL {
+        if self.remaining == 0 {
             return None;
         }
 
+        let slot = self.back;
         let index = slot as usize;
         let res = self.list.data[index].as_ref()?;
 
-        self.slot = Some(self.list.vec_prev[index]);
+        self.back = self.list.vec_prev[index];
+        self.remaining -= 1;
         Some(res)
     }
 }
@@ -999,7 +1017,7 @@ impl<'a, D> IntoIterator for &'a Slab<D> {
     }
 }
 
-impl<D: Clone> FromIterator<D> for Slab<D> {
+impl<D> FromIterator<D> for Slab<D> {
     /// Creates a slab from an iterator.
     ///
     /// The slab will have a capacity equal to the number of elements in the iterator.
@@ -1030,47 +1048,20 @@ impl<D: Clone> FromIterator<D> for Slab<D> {
     ///
     /// Panics if the iterator contains too many elements for the slot type.
     fn from_iter<I: IntoIterator<Item = D>>(iter: I) -> Self {
-        let iter = iter.into_iter();
-        let (min, max_size) = iter.size_hint();
+        let mut values: Vec<D> = iter.into_iter().collect();
+        let mut slab =
+            Self::with_capacity(values.len()).expect("Iterator too large for slab capacity");
 
-        // Use max_size if available, otherwise min
-        let capacity = max_size.unwrap_or(min);
-
-        // Try to create a slab with the estimated capacity
-        let mut slab = Self::with_capacity(capacity).expect("Iterator too large for slab capacity");
-
-        // Insert elements in reverse order (so iterating matches original order)
-        let mut vec: Vec<D> = iter.collect();
-        while let Some(item) = vec.pop() {
-            if slab.push_front(item.clone()).is_err() {
-                // If we get here, our size hint was wrong - try to recover by
-                // creating a larger slab and moving elements
-                let new_capacity = slab.capacity() * 2;
-                let mut new_slab = Self::with_capacity(new_capacity)
-                    .expect("Iterator too large for slab capacity");
-
-                // Move elements from old slab to new one
-                while let Some(old_item) = slab.pop_back() {
-                    new_slab
-                        .push_front(old_item)
-                        .expect("New slab should have enough capacity");
-                }
-
-                // Add the current item
-                new_slab
-                    .push_front(item)
-                    .expect("New slab should have enough capacity");
-
-                // Replace with the new slab
-                slab = new_slab;
-            }
+        while let Some(item) = values.pop() {
+            slab.push_front(item)
+                .expect("Slab capacity should match iterator length");
         }
 
         slab
     }
 }
 
-impl<D: Clone> Extend<D> for Slab<D> {
+impl<D> Extend<D> for Slab<D> {
     /// Extends the slab with the elements from an iterator.
     ///
     /// # Examples

@@ -21,3 +21,27 @@ fn test_correct_ordering() {
     let expected = vec![5, 4, 3, 2, 1];
     assert_eq!(output, expected);
 }
+
+#[test]
+fn test_mixed_double_ended_iteration() {
+    let mut slab = Slab::with_capacity(5).unwrap();
+    for value in 1..=5 {
+        slab.push_front(value).unwrap();
+    }
+
+    let mut iter = slab.iter();
+    assert_eq!(iter.size_hint(), (5, Some(5)));
+    assert_eq!(iter.len(), 5);
+
+    assert_eq!(iter.next(), Some(&5));
+    assert_eq!(iter.len(), 4);
+    assert_eq!(iter.next_back(), Some(&1));
+    assert_eq!(iter.size_hint(), (3, Some(3)));
+    assert_eq!(iter.next(), Some(&4));
+    assert_eq!(iter.next_back(), Some(&2));
+    assert_eq!(iter.next(), Some(&3));
+
+    assert_eq!(iter.len(), 0);
+    assert_eq!(iter.next(), None);
+    assert_eq!(iter.next_back(), None);
+}
