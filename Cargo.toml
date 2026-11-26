@@ -8,7 +8,6 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 categories = ["data-structures", "no-std", "memory-management"]
 keywords = ["slab", "linked-list", "queue", "object-pool", "fifo"]
-homepage = "https://github.com/jedisct1/rust-slabigator"
 repository = "https://github.com/jedisct1/rust-slabigator"
 documentation = "https://docs.rs/slabigator"
 rust-version = "1.60.0"
