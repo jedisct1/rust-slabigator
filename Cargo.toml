@@ -1,6 +1,6 @@
 [package]
 name = "slabigator"
-version = "0.9.7"
+version = "0.9.8"
 edition = "2021"
 authors = ["Frank Denis <github@pureftpd.org>"]
 description = "Fixed-capacity slab and linked list for FIFO queues and object pools, with stable indices and no allocations after initialization"
