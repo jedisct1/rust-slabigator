@@ -11,6 +11,7 @@ keywords = ["slab", "linked-list", "queue", "object-pool", "fifo"]
 repository = "https://github.com/jedisct1/rust-slabigator"
 documentation = "https://docs.rs/slabigator"
 rust-version = "1.60.0"
+include = ["/src/**/*.rs", "/README.md"]
 
 [dev-dependencies]
 rand = "0.9.1"
